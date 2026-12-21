@@ -1,0 +1,49 @@
+version: 2
+
+sources:
+  - name: github_archive
+    description: >
+      Public GitHub events from GH Archive (https://www.gharchive.org/), landed
+      by ingest/load_gharchive.py after a source-contract check
+      (contracts/github_events.yml).
+    schema: raw
+    loaded_at_field: _loaded_at
+    freshness:
+      # Load freshness: when the pipeline last landed data. Event-time lag
+      # (how old the newest event is) is reported in rpt_pipeline_health.
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 168, period: hour}
+    tables:
+      - name: github_events
+        description: Append-only landing table, one row per accepted source record. May contain duplicate event_ids (upstream sometimes repeats a line).
+        columns:
+          - name: event_id
+            description: GitHub event id (digits, stored as text at landing).
+            data_tests: [not_null]
+          - name: event_type
+            data_tests: [not_null]
+          - name: created_at
+            description: Event time, UTC.
+            data_tests: [not_null]
+          - name: _source_hour
+            description: The hourly file the record came from.
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('github_archive', 'load_manifest')
+                    field: source_hour
+      - name: github_events_quarantine
+        description: Records that broke the source contract, with the reasons. Kept so they can be replayed once upstream is fixed.
+        freshness: null
+      - name: load_manifest
+        description: One row per requested source hour with its load status and row counts.
+        loaded_at_field: _loaded_at
+        columns:
+          - name: source_hour
+            data_tests: [unique, not_null]
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [loaded, missing_upstream, failed]

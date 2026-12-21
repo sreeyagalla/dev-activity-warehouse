@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    env:
+      DBT_PROFILES_DIR: .
+      WAREHOUSE_PATH: ci.duckdb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      # 6 real hours from GH Archive keeps CI quick; the full demo loads 168.
+      - name: Load source data (contract-checked)
+        run: python -m ingest.load_gharchive --start 2026-12-01T00 --end 2026-12-01T05
+
+      - name: Source freshness
+        run: dbt source freshness
+
+      - name: dbt build (models, contracts, data tests, unit tests)
+        run: dbt build
+
+      - name: Python tests (contract, loader, metric parity)
+        run: pytest -v
+
+      - name: Build docs and lineage
+        run: dbt docs generate

@@ -1,0 +1,15 @@
+actor_id,observed_login,note
+136622811,coderabbitai[bot],AI code review integration
+199175422,chatgpt-codex-connector[bot],AI coding/review integration
+175728472,Copilot,AI coding/review assistant; login has no [bot] suffix
+198982749,Copilot,"AI coding agent; different actor_id, same login as 175728472"
+158243242,devin-ai-integration[bot],AI coding agent integration
+209825114,claude[bot],AI coding/review integration
+206951365,cursor[bot],AI coding/review integration
+165735046,greptile-apps[bot],AI code review integration
+58596630,sourcery-ai[bot],AI code review integration
+151821869,codeant-ai[bot],AI code review integration
+151058649,qodo-code-review[bot],AI code review integration
+189517486,qodo-free-for-open-source-projects[bot],AI code review integration
+176961590,gemini-code-assist[bot],AI code review integration
+208079219,amazon-q-developer[bot],AI coding/review integration

@@ -1,0 +1,49 @@
+name: dev_activity_warehouse
+version: "1.0.0"
+config-version: 2
+profile: dev_activity_warehouse
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests/dbt"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # An event type is flagged as intermittently captured when its observed
+  # hourly coverage falls more than this far below the coverage a steady
+  # (Poisson) stream at its average rate would give. See rpt_event_type_capture_coverage.
+  intermittent_capture_tolerance: 0.05
+  # An hour whose accepted-row count is below this share of the median hour is
+  # flagged as a possible truncated upstream file.
+  min_hourly_volume_ratio: 0.25
+  # Max share of rows per hour the source contract may quarantine before the build fails.
+  max_quarantine_rate: 0.001
+
+models:
+  dev_activity_warehouse:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+    marts:
+      +materialized: table
+      core:
+        +schema: marts
+      metrics:
+        +schema: metrics
+    reports:
+      +materialized: table
+      +schema: reports
+
+seeds:
+  dev_activity_warehouse:
+    +schema: reference
+
+data_tests:
+  dev_activity_warehouse:
+    +store_failures: true
+    +schema: test_failures

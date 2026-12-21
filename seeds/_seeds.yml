@@ -1,0 +1,29 @@
+version: 2
+
+seeds:
+  - name: event_types
+    description: >
+      Business-owned event taxonomy. counts_toward_active_developer decides
+      what the canonical active_developers metric counts. Changing it changes
+      the company metric, so review it like a code change.
+    config:
+      column_types:
+        counts_toward_active_developer: boolean
+    columns:
+      - name: event_type
+        data_tests: [unique, not_null]
+      - name: counts_toward_active_developer
+        data_tests: [not_null]
+
+  - name: ai_agent_accounts
+    description: >
+      Curated list of AI coding/review agent accounts, keyed by actor_id
+      (not login). Built by hand from accounts seen in the 2026-12-01..07
+      load. Incomplete by design: many self-hosted agent apps exist, and
+      unlisted ones are classified as bot.
+    config:
+      column_types:
+        actor_id: bigint
+    columns:
+      - name: actor_id
+        data_tests: [unique, not_null]

@@ -1,0 +1,41 @@
+# Source contract for the GitHub Archive hourly event feed.
+#
+# This is the agreement between the upstream producer (GitHub Archive) and this
+# warehouse. The loader (ingest/load_gharchive.py) checks every record against
+# it before landing. Records that break it go to raw.github_events_quarantine
+# with a reason; they are never silently dropped or coerced.
+#
+# Changing this file is a breaking change for everything downstream: review it
+# the way you would review a schema migration.
+name: github_events
+version: 1
+owner: data-platform
+upstream: https://www.gharchive.org/ (hourly newline-delimited JSON, gzip)
+
+required_fields:
+  # dotted path       : expected JSON type
+  id: string
+  type: string
+  actor.id: integer
+  actor.login: string
+  repo.id: integer
+  repo.name: string
+  created_at: string
+  public: boolean
+
+optional_fields:
+  org.id: integer
+  org.login: string
+  payload: object
+
+rules:
+  id_is_numeric_string: "id must be a non-empty string of digits"
+  created_at_iso8601_utc: "created_at must match YYYY-MM-DDTHH:MM:SSZ"
+  created_at_within_source_hour: "created_at must fall inside the hour named by the source file"
+  repo_name_owner_slash_name: "repo.name must look like '<owner>/<name>'"
+  positive_ids: "actor.id and repo.id must be > 0"
+
+# The payload is projected at landing to the fields that downstream models
+# use (see PAYLOAD_PROJECTION in the loader). The original files stay cached
+# under data/raw/, so any field can be added later by changing the projection
+# and reloading.

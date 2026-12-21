@@ -1,0 +1,86 @@
+version: 2
+
+models:
+  - name: stg_github__events
+    description: >
+      One row per GitHub event (grain: event_id): typed, deduplicated on
+      event_id, with the payload fields downstream models need pulled out.
+    columns:
+      - name: event_id
+        description: GitHub event id. Primary key.
+        data_tests: [unique, not_null]
+      - name: event_type
+        data_tests: [not_null]
+      - name: created_at
+        description: Event time, UTC.
+        data_tests: [not_null]
+      - name: actor_id
+        data_tests: [not_null]
+      - name: repo_id
+        data_tests: [not_null]
+      - name: repo_name
+        description: "<owner>/<name> as of this event. Not stable: repos get renamed."
+      - name: action
+        description: payload.action (opened, closed, merged, created, ...). Null for event types without an action.
+      - name: pr_id
+        description: Pull request id, for PullRequest* events.
+      - name: pr_legacy_merged_flag
+        description: pull_request.merged from older payloads. Absent (null) in the current feed.
+      - name: issue_is_pull_request
+        description: True when an issue comment is on a pull request (GitHub models PRs as issues).
+
+  - name: stg_github__load_manifest
+    description: One row per requested source hour (grain source_hour) with load status and row counts.
+    columns:
+      - name: source_hour
+        data_tests: [unique, not_null]
+      - name: load_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [loaded, missing_upstream, failed]
+
+  - name: stg_github__pull_request_events
+    description: >
+      One row per PullRequestEvent (grain: event_id), with action normalised
+      to lifecycle_state. Handles the source schema change from
+      closed+merged=true (older payloads) to action=merged (current feed).
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: pr_id
+        data_tests: [not_null]
+      - name: lifecycle_state
+        description: open | closed | merged, or null for non-lifecycle actions (labeled, assigned, ...).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, closed, merged]
+
+unit_tests:
+  - name: test_pr_action_normalisation_handles_both_payload_shapes
+    description: >
+      The current feed says action=merged; older payloads said action=closed
+      with pull_request.merged=true. Both must become lifecycle_state=merged,
+      a plain close must stay closed, and labeled must not be a lifecycle change.
+    model: stg_github__pull_request_events
+    given:
+      - input: ref('stg_github__events')
+        rows:
+          - {event_id: 1, event_type: PullRequestEvent, pr_id: 10, action: opened,   pr_legacy_merged_flag: null}
+          - {event_id: 2, event_type: PullRequestEvent, pr_id: 10, action: merged,   pr_legacy_merged_flag: null}
+          - {event_id: 3, event_type: PullRequestEvent, pr_id: 11, action: closed,   pr_legacy_merged_flag: true}
+          - {event_id: 4, event_type: PullRequestEvent, pr_id: 12, action: closed,   pr_legacy_merged_flag: false}
+          - {event_id: 5, event_type: PullRequestEvent, pr_id: 12, action: closed,   pr_legacy_merged_flag: null}
+          - {event_id: 6, event_type: PullRequestEvent, pr_id: 12, action: labeled,  pr_legacy_merged_flag: null}
+          - {event_id: 7, event_type: PullRequestEvent, pr_id: 12, action: reopened, pr_legacy_merged_flag: null}
+          - {event_id: 8, event_type: IssuesEvent,      pr_id: null, action: opened, pr_legacy_merged_flag: null}
+    expect:
+      rows:
+        - {event_id: 1, lifecycle_state: open}
+        - {event_id: 2, lifecycle_state: merged}
+        - {event_id: 3, lifecycle_state: merged}
+        - {event_id: 4, lifecycle_state: closed}
+        - {event_id: 5, lifecycle_state: closed}
+        - {event_id: 6, lifecycle_state: null}
+        - {event_id: 7, lifecycle_state: open}

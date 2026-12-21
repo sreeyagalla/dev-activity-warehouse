@@ -1,0 +1,19 @@
+event_type,event_category,counts_toward_active_developer,description
+PullRequestEvent,code_collaboration,true,"Pull request opened, closed, merged, reopened, labeled or assigned"
+PullRequestReviewEvent,code_review,true,A pull request review was submitted
+PullRequestReviewCommentEvent,code_review,false,"A comment on a pull request diff. Excluded from the canonical metric: present in about half of loaded hours despite ~80 events/hour, which points to intermittent capture"
+PullRequestReviewThreadEvent,code_review,true,A pull request review thread was resolved or unresolved
+IssuesEvent,issue_tracking,true,"Issue opened, closed, labeled or assigned"
+IssueCommentEvent,issue_tracking,true,A comment on an issue or pull request
+CommitCommentEvent,code_review,true,A comment on a commit
+DiscussionEvent,community,true,A discussion was created or changed
+PushEvent,code_push,false,Commits pushed to a branch. Excluded from the canonical metric: captured in only some hours in this period (see rpt_event_type_capture_coverage)
+CreateEvent,repo_admin,false,"Branch, tag or repository created. Same intermittent capture as PushEvent"
+DeleteEvent,repo_admin,false,"Branch or tag deleted. Same intermittent capture as PushEvent"
+ReleaseEvent,release,false,A release was published. Mostly automated
+WatchEvent,passive_signal,false,"A user starred a repository: interest, not development activity"
+ForkEvent,passive_signal,false,A user forked a repository
+MemberEvent,repo_admin,false,A collaborator was added to a repository
+PublicEvent,repo_admin,false,A private repository was made public
+GollumEvent,documentation,false,A wiki page was created or edited
+SponsorshipEvent,passive_signal,false,A sponsorship listing changed

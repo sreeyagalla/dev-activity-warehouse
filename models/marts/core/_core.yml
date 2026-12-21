@@ -1,0 +1,406 @@
+version: 2
+
+# Every core mart has an enforced contract: column names and types are
+# checked at build time, and not_null / primary_key constraints are created
+# in DuckDB. A change that alters a mart's shape fails the build instead of
+# silently breaking downstream consumers.
+
+models:
+  - name: dim_actors
+    description: "{{ doc('dim_actors') }}"
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: actor_id
+        data_type: bigint
+        description: GitHub actor id. Primary key; logins are not unique and can change.
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: current_login
+        data_type: varchar
+        description: Most recently observed login.
+        constraints: [{type: not_null}]
+      - name: login_count
+        data_type: bigint
+        description: Distinct logins this actor used in the window (above 1 means a rename).
+      - name: actor_type
+        data_type: varchar
+        description: human | bot | ai_agent. See int_actors__classified for the rules.
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [human, bot, ai_agent]
+      - name: classification_rule
+        data_type: varchar
+        description: Which rule decided actor_type, so every classification can be traced.
+      - name: first_seen_at
+        data_type: timestamp
+      - name: last_seen_at
+        data_type: timestamp
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "last_seen_at >= first_seen_at"
+      - name: event_count
+        data_type: bigint
+
+  - name: dim_repos
+    description: "{{ doc('dim_repos') }}"
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: repo_id
+        data_type: bigint
+        description: GitHub repository id. Primary key.
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: current_repo_name
+        data_type: varchar
+        description: Most recently observed <owner>/<name>. Deliberately not tested as unique; see the model description.
+        constraints: [{type: not_null}]
+      - name: current_owner_login
+        data_type: varchar
+      - name: org_id
+        data_type: bigint
+        description: Latest owning organisation, if any.
+      - name: org_login
+        data_type: varchar
+      - name: is_org_owned
+        data_type: boolean
+      - name: name_count
+        data_type: bigint
+        description: Distinct names seen in the window (above 1 means a rename or transfer).
+      - name: first_seen_at
+        data_type: timestamp
+      - name: last_seen_at
+        data_type: timestamp
+      - name: event_count
+        data_type: bigint
+
+  - name: dim_event_types
+    description: >
+      Event type dimension (grain: event_type) from the business-owned seed
+      seeds/event_types.csv. counts_toward_active_developer is the switch that
+      decides which activity the canonical metric counts.
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: event_type
+        data_type: varchar
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: event_category
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - name: counts_toward_active_developer
+        data_type: boolean
+        constraints: [{type: not_null}]
+      - name: description
+        data_type: varchar
+
+  - name: dim_hours
+    description: >
+      Hour dimension (grain: hour_start) spanning the requested load window,
+      with each hour's load status and row counts from the manifest.
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: hour_start
+        data_type: timestamp
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: date_day
+        data_type: date
+      - name: hour_of_day
+        data_type: bigint
+      - name: day_name
+        data_type: varchar
+      - name: is_weekend
+        data_type: boolean
+      - name: load_status
+        data_type: varchar
+        description: loaded | missing_upstream | failed | not_requested
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [loaded, missing_upstream, failed, not_requested]
+      - name: rows_read
+        data_type: integer
+      - name: rows_accepted
+        data_type: integer
+      - name: rows_quarantined
+        data_type: integer
+
+  - name: fct_events
+    description: "{{ doc('fct_events') }}"
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: event_id
+        data_type: bigint
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: event_type
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_event_types')
+                field: event_type
+      - name: created_at
+        data_type: timestamp
+        constraints: [{type: not_null}]
+      - name: event_hour
+        data_type: timestamp
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_hours')
+                field: hour_start
+      - name: event_date
+        data_type: date
+        constraints: [{type: not_null}]
+      - name: actor_id
+        data_type: bigint
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_actors')
+                field: actor_id
+      - name: repo_id
+        data_type: bigint
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_repos')
+                field: repo_id
+      - name: org_id
+        data_type: bigint
+        description: Owning organisation at the time of the event (null for user-owned repos).
+      - name: action
+        data_type: varchar
+      - name: pr_id
+        data_type: bigint
+      - name: issue_id
+        data_type: bigint
+      - name: review_state
+        data_type: varchar
+        description: For PullRequestReviewEvent; approved | commented | changes_requested | dismissed.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [approved, commented, changes_requested, dismissed]
+      - name: _loaded_at
+        data_type: timestamp
+        description: When the source row was landed; the incremental watermark.
+
+  - name: fct_pull_request_state_history
+    description: "{{ doc('fct_pull_request_state_history') }}"
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [pr_id, state_seq]
+      - no_overlapping_intervals:
+          arguments:
+            partition_by: pr_id
+            lower_bound_column: valid_from
+            upper_bound_column: valid_to
+      - exactly_one_current_row:
+          arguments:
+            partition_by: pr_id
+            current_flag_column: is_current
+    columns:
+      - name: pr_state_key
+        data_type: varchar
+        description: Surrogate key, "<pr_id>-<state_seq>".
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: pr_id
+        data_type: bigint
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_pull_requests')
+                field: pr_id
+      - name: repo_id
+        data_type: bigint
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_repos')
+                field: repo_id
+      - name: state_seq
+        data_type: bigint
+        constraints: [{type: not_null}]
+      - name: state
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, closed, merged]
+      - name: valid_from
+        data_type: timestamp
+        constraints: [{type: not_null}]
+      - name: valid_to
+        data_type: timestamp
+        description: Start of the next state; null while this is the current state.
+      - name: is_current
+        data_type: boolean
+        constraints: [{type: not_null}]
+      - name: changed_by_actor_id
+        data_type: bigint
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_actors')
+                field: actor_id
+      - name: source_event_id
+        data_type: bigint
+        description: The event that caused this state change (lineage back to fct_events).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_events')
+                field: event_id
+
+  - name: fct_pull_requests
+    description: "{{ doc('fct_pull_requests') }}"
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: pr_id
+        data_type: bigint
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: repo_id
+        data_type: bigint
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_repos')
+                field: repo_id
+      - name: pr_number
+        data_type: integer
+      - name: current_state
+        data_type: varchar
+        description: open | closed | merged, or 'unobserved' when only non-lifecycle events (labeled, assigned) were captured.
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, closed, merged, unobserved]
+      - name: is_opened_in_window
+        data_type: boolean
+        description: True if the PR's "opened" event is in the loaded window. False means its history is left-censored.
+      - name: first_observed_at
+        data_type: timestamp
+      - name: opened_at
+        data_type: timestamp
+      - name: author_actor_id
+        data_type: bigint
+        description: Actor of the "opened" event. Null if the PR was opened before the window.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_actors')
+                field: actor_id
+      - name: merged_at
+        data_type: timestamp
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "merged_at >= opened_at"
+                where_clause: "merged_at is not null and opened_at is not null"
+      - name: merged_by_actor_id
+        data_type: bigint
+      - name: last_closed_at
+        data_type: timestamp
+      - name: reopen_count
+        data_type: bigint
+      - name: event_count
+        data_type: bigint
+      - name: hours_open_to_merge
+        data_type: double
+        description: Only for PRs opened and merged inside the window; null otherwise rather than guessed.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "hours_open_to_merge >= 0"
+                where_clause: "hours_open_to_merge is not null"
+
+  - name: fct_actor_hourly_activity
+    description: >
+      Aggregate fact (grain: actor_id + event_hour). The single input to
+      every "active developer" definition, so the definitions differ only by
+      filter.
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [actor_id, event_hour]
+    columns:
+      - name: actor_id
+        data_type: bigint
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_actors')
+                field: actor_id
+      - name: event_hour
+        data_type: timestamp
+        constraints: [{type: not_null}]
+      - name: event_date
+        data_type: date
+        constraints: [{type: not_null}]
+      - name: actor_type
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - name: event_count
+        data_type: bigint
+      - name: has_qualifying_activity
+        data_type: boolean
+        description: At least one event whose type has counts_toward_active_developer = true.
+      - name: has_push_or_pr_opened
+        data_type: boolean
+
+  - name: fct_actor_daily_activity
+    description: Aggregate fact (grain actor_id + event_date), rolled up from fct_actor_hourly_activity.
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [actor_id, event_date]
+    columns:
+      - name: actor_id
+        data_type: bigint
+        constraints: [{type: not_null}]
+      - name: event_date
+        data_type: date
+        constraints: [{type: not_null}]
+      - name: actor_type
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - name: event_count
+        data_type: bigint
+      - name: active_hours
+        data_type: bigint
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "active_hours between 1 and 24"
+      - name: has_qualifying_activity
+        data_type: boolean
+      - name: has_push_or_pr_opened
+        data_type: boolean

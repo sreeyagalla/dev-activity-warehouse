@@ -1,0 +1,80 @@
+version: 2
+
+models:
+  - name: rpt_active_developer_reconciliation
+    description: >
+      Breaks the gap between the naive count (A) and the canonical
+      active_developers into exclusion buckets, one bucket per actor-day.
+      This is the table to show when a team asks "why is your number lower
+      than ours?".
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [date_day, bucket]
+    columns:
+      - name: bucket
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [counted_active_developer, excluded_bot, excluded_ai_agent, excluded_no_qualifying_activity]
+
+  - name: rpt_metric_definition_stability
+    description: Hour-to-hour variability of each competing definition (coefficient of variation, peak-to-median), the measured case for the canonical definition.
+    columns:
+      - name: definition
+        data_tests: [unique, not_null]
+
+  - name: rpt_event_type_capture_coverage
+    description: >
+      For each event type, observed hourly coverage against the coverage a
+      steady Poisson stream at the same average rate would give. Flags event
+      types the feed captures only intermittently.
+    columns:
+      - name: event_type
+        data_tests: [unique, not_null]
+
+  - name: rpt_pipeline_health
+    description: >
+      One-row trust summary: completeness, contract quarantine rate,
+      duplicates removed, event-time lag, and PR lifecycle completeness (how
+      much of each PR's history the feed captured).
+
+unit_tests:
+  - name: test_intermittent_capture_detection
+    description: >
+      Three loaded hours. HighVolumeGappy averages 3.3/hour but appears in only
+      1 of 3 hours: a steady stream would appear in about 96% of hours, and
+      33% is below even the 3-standard-error band for n=3, so it is flagged.
+      LowVolume averages 0.33/hour and appears in 1 of 3 hours, consistent
+      with the 28% a steady stream would give, so it is not flagged.
+    model: rpt_event_type_capture_coverage
+    overrides:
+      vars:
+        intermittent_capture_tolerance: 0.05
+    given:
+      - input: ref('dim_hours')
+        rows:
+          - {hour_start: "2026-12-01 00:00:00", load_status: loaded}
+          - {hour_start: "2026-12-01 01:00:00", load_status: loaded}
+          - {hour_start: "2026-12-01 02:00:00", load_status: loaded}
+      - input: ref('dim_event_types')
+        rows:
+          - {event_type: HighVolumeGappy, event_category: x, counts_toward_active_developer: true}
+          - {event_type: LowVolume,       event_category: x, counts_toward_active_developer: true}
+      - input: ref('fct_events')
+        rows:
+          - {event_id: 1, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 2, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 3, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 4, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 5, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 6, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 7, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 8, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 9, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 10, event_type: HighVolumeGappy, event_hour: "2026-12-01 00:00:00"}
+          - {event_id: 1000, event_type: LowVolume, event_hour: "2026-12-01 02:00:00"}
+    expect:
+      rows:
+        - {event_type: HighVolumeGappy, hours_present: 1, total_events: 10, hourly_coverage: 0.3333, is_intermittently_captured: true}
+        - {event_type: LowVolume,       hours_present: 1, total_events: 1,  hourly_coverage: 0.3333, is_intermittently_captured: false}

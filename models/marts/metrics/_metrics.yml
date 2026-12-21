@@ -1,0 +1,138 @@
+version: 2
+
+models:
+  - name: metrics_active_developers_daily
+    description: "{{ doc('metric_active_developers') }}"
+    config:
+      contract: {enforced: true}
+      meta:
+        owner: analytics-engineering
+        canonical_metric: active_developers
+        grain: date_day
+    columns:
+      - name: date_day
+        data_type: date
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: active_actors_any_event
+        data_type: bigint
+        description: "(A) Distinct actors with any event, bots and AI agents included. The naive count: not a company metric."
+      - name: active_humans_any_event
+        data_type: bigint
+        description: "(B) Distinct human actors with any event, stars and forks included."
+      - name: active_code_shippers
+        data_type: bigint
+        description: "(C) Distinct humans who pushed commits or opened a PR. Swings with the feed's intermittent PushEvent capture; see rpt_metric_definition_stability."
+      - name: active_developers
+        data_type: bigint
+        description: "CANONICAL. Distinct human actors with at least one qualifying collaboration event."
+        constraints: [{type: not_null}]
+
+  - name: metrics_active_developers_hourly
+    description: Same definitions as metrics_active_developers_daily at hour grain, built on dim_hours so empty hours show zeros instead of disappearing.
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: hour_start
+        data_type: timestamp
+        constraints: [{type: not_null}, {type: primary_key}]
+        data_tests: [unique, not_null]
+      - name: date_day
+        data_type: date
+      - name: load_status
+        data_type: varchar
+      - name: active_actors_any_event
+        data_type: bigint
+      - name: active_humans_any_event
+        data_type: bigint
+      - name: active_code_shippers
+        data_type: bigint
+      - name: active_developers
+        data_type: bigint
+
+  - name: metrics_pull_request_flow_daily
+    description: >
+      PRs opened and merged per day by author type. Counts are of events
+      captured in the feed, which in this period is a partial sample (see
+      rpt_pipeline_health.pr_lifecycle_completeness). median_hours_open_to_merge
+      covers only PRs whose open and merge both fall inside the window, so it
+      leans toward fast PRs.
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [date_day, author_type]
+    columns:
+      - name: date_day
+        data_type: date
+        constraints: [{type: not_null}]
+      - name: author_type
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [human, bot, ai_agent, unknown_opened_before_window]
+      - name: prs_opened
+        data_type: bigint
+      - name: prs_merged
+        data_type: bigint
+      - name: prs_merged_with_known_open_time
+        data_type: bigint
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "prs_merged_with_known_open_time <= prs_merged"
+      - name: median_hours_open_to_merge
+        data_type: double
+
+  - name: metrics_review_activity_daily
+    description: >
+      PR reviews submitted per day by reviewer type (human, bot, ai_agent).
+      The ai_agent share is a lower bound: only accounts on the curated
+      seeds/ai_agent_accounts.csv count as ai_agent.
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [date_day, actor_type]
+    columns:
+      - name: date_day
+        data_type: date
+        constraints: [{type: not_null}]
+      - name: actor_type
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - name: review_events
+        data_type: bigint
+      - name: distinct_reviewers
+        data_type: bigint
+      - name: distinct_prs_reviewed
+        data_type: bigint
+      - name: share_of_review_events
+        data_type: double
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "share_of_review_events between 0 and 1"
+
+unit_tests:
+  - name: test_active_developer_definitions
+    description: >
+      One fixture day covers every bucket: a qualifying human, a human who only
+      starred (not counted), a human who only pushed (a code shipper but not
+      canonical), a bot and an AI agent with qualifying activity (both excluded).
+    model: metrics_active_developers_daily
+    given:
+      - input: ref('fct_actor_daily_activity')
+        rows:
+          - {actor_id: 1, event_date: "2026-12-01", actor_type: human,    has_qualifying_activity: true,  has_push_or_pr_opened: true}
+          - {actor_id: 2, event_date: "2026-12-01", actor_type: human,    has_qualifying_activity: false, has_push_or_pr_opened: false}
+          - {actor_id: 3, event_date: "2026-12-01", actor_type: human,    has_qualifying_activity: false, has_push_or_pr_opened: true}
+          - {actor_id: 4, event_date: "2026-12-01", actor_type: bot,      has_qualifying_activity: true,  has_push_or_pr_opened: true}
+          - {actor_id: 5, event_date: "2026-12-01", actor_type: ai_agent, has_qualifying_activity: true,  has_push_or_pr_opened: false}
+    expect:
+      rows:
+        - {date_day: "2026-12-01", active_actors_any_event: 5, active_humans_any_event: 3, active_code_shippers: 2, active_developers: 1}

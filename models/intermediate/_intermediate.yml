@@ -1,0 +1,89 @@
+version: 2
+
+models:
+  - name: int_actors__classified
+    description: >
+      One row per actor (grain: actor_id), classified as human, bot or
+      ai_agent by ordered rules. See the model SQL for the rules and why they
+      key on actor_id rather than login.
+    columns:
+      - name: actor_id
+        data_tests: [unique, not_null]
+      - name: actor_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [human, bot, ai_agent]
+      - name: classification_rule
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [curated_ai_agent_list, github_app_suffix, name_heuristic, default_human]
+
+  - name: int_pull_request_state_changes
+    description: >
+      One row per pull request lifecycle change (grain: pr_id + state_seq),
+      replayed from the append-only event log with repeated states collapsed.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [pr_id, state_seq]
+
+unit_tests:
+  - name: test_actor_classification_rules
+    description: >
+      Covers each rule, including the real edge case of two different
+      actor_ids sharing the login "Copilot": only the id on the curated list
+      may be classified ai_agent, and the latest login wins after a rename.
+    model: int_actors__classified
+    given:
+      - input: ref('stg_github__events')
+        rows:
+          - {actor_id: 1, actor_login: "dependabot[bot]", created_at: "2026-12-01 00:00:00", event_id: 1}
+          - {actor_id: 2, actor_login: Copilot,           created_at: "2026-12-01 00:00:00", event_id: 2}
+          - {actor_id: 3, actor_login: Copilot,           created_at: "2026-12-01 00:00:00", event_id: 3}
+          - {actor_id: 4, actor_login: BrewTestBot,       created_at: "2026-12-01 00:00:00", event_id: 4}
+          - {actor_id: 5, actor_login: openshift-ci-robot, created_at: "2026-12-01 00:00:00", event_id: 5}
+          - {actor_id: 6, actor_login: abbot,             created_at: "2026-12-01 00:00:00", event_id: 6}
+          - {actor_id: 7, actor_login: old-name,          created_at: "2026-12-01 00:00:00", event_id: 7}
+          - {actor_id: 7, actor_login: release-bot,       created_at: "2026-12-02 00:00:00", event_id: 8}
+          - {actor_id: 8, actor_login: Talbot,            created_at: "2026-12-01 00:00:00", event_id: 9}
+      - input: ref('ai_agent_accounts')
+        rows:
+          - {actor_id: 2, observed_login: Copilot, note: curated}
+    expect:
+      rows:
+        - {actor_id: 1, current_login: "dependabot[bot]", actor_type: bot,      classification_rule: github_app_suffix,     login_count: 1}
+        - {actor_id: 2, current_login: Copilot,           actor_type: ai_agent, classification_rule: curated_ai_agent_list, login_count: 1}
+        - {actor_id: 3, current_login: Copilot,           actor_type: human,    classification_rule: default_human,         login_count: 1}
+        - {actor_id: 4, current_login: BrewTestBot,       actor_type: bot,      classification_rule: name_heuristic,        login_count: 1}
+        - {actor_id: 5, current_login: openshift-ci-robot, actor_type: bot,     classification_rule: name_heuristic,        login_count: 1}
+        - {actor_id: 6, current_login: abbot,             actor_type: human,    classification_rule: default_human,         login_count: 1}
+        - {actor_id: 7, current_login: release-bot,       actor_type: bot,      classification_rule: name_heuristic,        login_count: 2}
+        - {actor_id: 8, current_login: Talbot,            actor_type: human,    classification_rule: default_human,         login_count: 1}
+
+  - name: test_pr_state_changes_collapse_repeats_and_break_ties
+    description: >
+      opened -> closed -> closed (repeat, collapsed) -> reopened -> merged.
+      The reopened and merged events share a timestamp, so event_id decides
+      the order. valid_to of each state is valid_from of the next, and the
+      last state is open-ended.
+    model: int_pull_request_state_changes
+    given:
+      - input: ref('stg_github__pull_request_events')
+        rows:
+          - {event_id: 100, pr_id: 1, repo_id: 9, actor_id: 5, created_at: "2026-12-01 10:00:00", action: opened,   lifecycle_state: open}
+          - {event_id: 101, pr_id: 1, repo_id: 9, actor_id: 5, created_at: "2026-12-01 10:30:00", action: labeled,  lifecycle_state: null}
+          - {event_id: 102, pr_id: 1, repo_id: 9, actor_id: 6, created_at: "2026-12-01 11:00:00", action: closed,   lifecycle_state: closed}
+          - {event_id: 103, pr_id: 1, repo_id: 9, actor_id: 6, created_at: "2026-12-01 11:05:00", action: closed,   lifecycle_state: closed}
+          - {event_id: 105, pr_id: 1, repo_id: 9, actor_id: 6, created_at: "2026-12-01 12:00:00", action: merged,   lifecycle_state: merged}
+          - {event_id: 104, pr_id: 1, repo_id: 9, actor_id: 5, created_at: "2026-12-01 12:00:00", action: reopened, lifecycle_state: open}
+          - {event_id: 200, pr_id: 2, repo_id: 9, actor_id: 7, created_at: "2026-12-02 09:00:00", action: merged,   lifecycle_state: merged}
+    expect:
+      rows:
+        - {pr_id: 1, state_seq: 1, state: open,   valid_from: "2026-12-01 10:00:00", valid_to: "2026-12-01 11:00:00", source_event_id: 100}
+        - {pr_id: 1, state_seq: 2, state: closed, valid_from: "2026-12-01 11:00:00", valid_to: "2026-12-01 12:00:00", source_event_id: 102}
+        - {pr_id: 1, state_seq: 3, state: open,   valid_from: "2026-12-01 12:00:00", valid_to: "2026-12-01 12:00:00", source_event_id: 104}
+        - {pr_id: 1, state_seq: 4, state: merged, valid_from: "2026-12-01 12:00:00", valid_to: null,                  source_event_id: 105}
+        - {pr_id: 2, state_seq: 1, state: merged, valid_from: "2026-12-02 09:00:00", valid_to: null,                  source_event_id: 200}
