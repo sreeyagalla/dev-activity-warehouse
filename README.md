@@ -245,8 +245,8 @@ alerted on.
 
 **Not included.** No production orchestration (Airflow/Dagster), no cloud
 warehouse, no BI dashboard, no semantic-layer / MetricFlow definitions, no
-users. The GitHub Actions workflow (`.github/workflows/ci.yml`) mirrors the
-commands I ran locally, but it has not been run on GitHub yet.
+users. CI (`.github/workflows/ci.yml`) runs the full pipeline on a 6-hour
+window, not the full 168-hour demo load.
 
 ---
 
