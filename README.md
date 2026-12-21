@@ -4,9 +4,12 @@ A dbt + DuckDB analytics-engineering project built on **real, public GitHub
 event data** ([GH Archive](https://www.gharchive.org/)). GitHub activity stands
 in for the product usage events of a developer-tools product. The project
 takes a raw, messy, append-only event feed and turns it into tested, documented
-dimensional models and a single, reconciled company metric.
+dimensional models and a single, reconciled company metric, then puts a
+**grounded natural-language layer** on top so a non-technical stakeholder can
+ask questions without being able to get an invented number back.
 
-It runs locally, with no accounts, API keys or paid services.
+It runs locally, with no accounts, API keys or paid services. An LLM is
+optional: by default the assistant uses a deterministic router.
 
 ---
 
@@ -18,13 +21,14 @@ It runs locally, with no accounts, API keys or paid services.
 | **Dimensional modeling** with a stated grain for every model | `models/marts/core/`: 4 dimensions, 5 facts (transaction, accumulating snapshot, Type 2 history, two aggregates) |
 | **Append-only history / CDC**: a Type 2 pull-request state history rebuilt by replaying the event log | `int_pull_request_state_changes` → `fct_pull_request_state_history` |
 | **Reconciling competing metric definitions** into one canonical, reusable definition | `macros/active_developer_definitions.sql`, `metrics_active_developers_daily`, `rpt_active_developer_reconciliation` |
-| **Tests** for uniqueness, completeness, relationships, business rules and edge cases | 95 dbt data tests, 5 dbt unit tests, 27 pytest tests |
+| **Tests** for uniqueness, completeness, relationships, business rules and edge cases | 95 dbt data tests, 5 dbt unit tests, 65 pytest tests |
 | **Enforced model contracts** (column names, types, `not_null` / `primary_key` constraints) | 13 models under `marts/` |
 | **Freshness, completeness, volume and contract monitoring** | `dbt source freshness`, `dim_hours`, `assert_*` tests, `rpt_pipeline_health` |
 | **Incremental processing**, idempotent on reload | `fct_events` (delete+insert on `event_id`, `_loaded_at` watermark) |
 | **Documentation and lineage** | `dbt docs generate` / `dbt docs serve`; `models/docs.md` |
 | **Handling upstream schema drift** | `stg_github__pull_request_events` (old `closed`+`merged=true` vs current `action=merged`) |
 | **AI-infrastructure data**: how much code review comes from AI agents | `metrics_review_activity_daily`, `seeds/ai_agent_accounts.csv` |
+| **Grounded LLM layer / self-serve**: plain-English questions answered only from governed metrics, with refusals instead of guesses | `assistant/` (CLI + web page), `tests/test_assistant_grounding.py` |
 
 ---
 
@@ -55,6 +59,13 @@ It runs locally, with no accounts, API keys or paid services.
           │
   reports        rpt_active_developer_reconciliation  rpt_metric_definition_stability
                  rpt_event_type_capture_coverage      rpt_pipeline_health
+          │
+          ▼  read-only connection
+  assistant/     question ─▶ router (rules by default │ Claude if a key is set)
+                         ─▶ one catalog entry + typed params (dates, enums)
+                         ─▶ validation (window, enums) ──▶ refusal if invalid
+                         ─▶ fixed SQL on the marts ─▶ template answer
+                         ─▶ grounding check ─▶ optional LLM rephrasing (grounding-checked)
 ```
 
 Every "active developer" number comes from **one** aggregate fact
@@ -85,6 +96,16 @@ pytest -v
 
 # 4. Browse docs and lineage
 dbt docs generate && dbt docs serve
+
+# 5. Ask questions (no key needed: deterministic router)
+python -m assistant "How many active developers were there on 2026-12-03?"
+python -m assistant --sql "What share of PR reviews came from AI agents?"
+python -m assistant.server           # web page at http://127.0.0.1:8765
+
+# Optional: route questions with Claude instead
+pip install -r requirements-llm.txt
+ant auth login                       # or set ANTHROPIC_API_KEY
+python -m assistant --router llm "What share of PR reviews came from AI agents?"
 ```
 
 Outputs land in `warehouse.duckdb` (schemas `raw`, `staging`, `intermediate`,
@@ -150,6 +171,23 @@ use are landed (`PAYLOAD_SCALARS` / `PAYLOAD_OBJECTS` in the loader). The
 original files stay cached, so a field can be added later by changing the
 projection and reloading with `--force`.
 
+**9. The LLM chooses a metric; it never writes SQL or produces a number.**
+The assistant has a catalog of six governed question types
+(`assistant/catalog.py`), each a fixed, parameterised query on a tested mart
+plus a template that renders the rows. A router only picks a catalog entry and
+fills typed parameters (dates and enums). The default router is rule-based and
+needs no key. With credentials, Claude does the routing through strict tool
+schemas generated from the same catalog, and a `cannot_answer` tool. Either
+way, every parameter goes through the same validation, so a date outside the
+loaded window or an unknown enum is refused. A question that maps to nothing
+(forecasts, revenue, "total weekly developers", which would mean adding daily
+distinct counts) is refused with the reason, not approximated. If Claude
+rephrases an answer, the rephrasing may only contain numbers the template
+answer already has; otherwise it is discarded. The template itself is checked
+against its query rows on every answer, and the connection is read-only. This
+is the same idea as the dbt layer: one governed definition per metric, reused
+everywhere, here exposed in plain English.
+
 ---
 
 ## How correctness is tested
@@ -158,10 +196,12 @@ projection and reloading with `--force`.
 |---|---|---|
 | Source contract (pytest) | each required field, type and rule; payload projection; file naming | 18 |
 | Loader (pytest) | quarantine reasons, manifest rows, idempotent re-run and forced reload, retry of a missing hour, corrupt file handling | 4 |
-| **Metric parity (pytest)** | recomputes events, actors, actor types, all four daily definitions, reconciliation buckets, review activity and PR flow **in plain Python from the raw `.json.gz` files** (no SQL, no dbt), and requires exact equality with the marts | 5 |
+| **Metric parity (pytest)** | recomputes events, actors, actor types, all four daily definitions, reconciliation buckets, review activity, PR flow (by author type), hourly definition stability and pipeline-health counts **in plain Python from the raw `.json.gz` files** (no SQL, no dbt; `tests/independent.py`), and requires exact equality with the marts | 8 |
 | dbt data tests | unique / not_null / relationships / accepted_values; grain (`unique_combination_of_columns`); Type 2 integrity (`no_overlapping_intervals`, `exactly_one_current_row`); business rules (merged is terminal, definitions are nested, reconciliation ties out); cross-layer row-count reconciliation; completeness; quarantine rate; volume monitor (warn) | 95 |
 | dbt unit tests | PR action normalisation across payload shapes; actor classification rules; PR state replay (repeat collapsing, same-second tie-break); the four metric definitions; intermittent-capture detection | 5 |
 | Model contracts | column names and types plus `not_null` / `primary_key` constraints, enforced at build | 13 models |
+| **Assistant grounding (pytest)** | asks the assistant each question type in plain English, extracts **every number in the answer text**, and requires that multiset to equal the numbers computed independently from the raw files: nothing extra, nothing missing, nothing off by rounding | 10 |
+| Assistant guardrails (pytest) | refusals (forecasts, revenue, out-of-window dates, non-additive totals, SQL text, off-topic) run no query and state no figures; read-only connection; a template that states an unsupported number raises; LLM path with a fake client (request shape, `cannot_answer`, free-text replies, model refusals, unknown tools, bad dates, invented numbers in rephrasing) and through the real Anthropic SDK over a mock HTTP transport | 25 |
 
 **Do the tests catch real bugs?** During development I injected bugs by hand,
 one at a time, to check (this is not automated in the repo):
@@ -172,10 +212,12 @@ one at a time, to check (this is not automated in the repo):
 | `actor_id` cast to varchar in `dim_actors` | enforced contract (build error) |
 | Deduplication removed from staging | `unique_stg_github__events_event_id` |
 | `PushEvent` marked as qualifying in the seed | `assert_canonical_event_types_are_steadily_captured` |
-| CamelCase "…Bot" rule dropped from actor classification | **only** the parity test (4 of 5 failed) and the classification unit test; all 95 dbt data tests still passed |
+| CamelCase "…Bot" rule dropped from actor classification | **only** the parity test (4 of 5 failed at the time) and the classification unit test; all 95 dbt data tests still passed |
+| Assistant template reads the wrong column for the canonical metric | **only** the assistant grounding test (2 failed); all 25 guardrail tests still passed, because the wrong numbers did come from real query rows |
 
-The last row is why the parity test exists: structural tests check shape.
-They cannot tell you a number is wrong.
+The last two rows are why the independent-recomputation tests exist:
+structural checks (dbt data tests, "is this number in the query result?")
+check shape. They cannot tell you a number is wrong.
 
 ---
 
@@ -238,6 +280,14 @@ implementation on the same raw files. It does not validate against an external
 ground truth. Both sides share the source contract check and the seed CSVs,
 because those *are* the definitions.
 
+**The LLM path has not been run against the live API.** It is tested with a
+fake client and through the real Anthropic SDK over a mock HTTP transport, so
+the request shape, tool schemas and every guardrail are covered. But I have
+not measured how well a real model routes real questions; there is no routing
+eval. The rule-based router is keyword-driven: it refuses phrasings it doesn't
+recognise rather than guessing, so it is safe but not clever. The catalog
+covers six question types only.
+
 **Freshness.** `dbt source freshness` measures when data was last *loaded*.
 The data is a fixed historical window, so event-time lag is large by design.
 It is reported (`rpt_pipeline_health.event_lag_hours_at_load`) rather than
@@ -262,9 +312,15 @@ macros/tests/                      custom generic tests (Type 2 integrity, grain
 seeds/event_types.csv              business-owned event taxonomy
 seeds/ai_agent_accounts.csv        curated AI-agent accounts (by actor_id)
 tests/dbt/                         singular dbt tests (business rules, reconciliation, monitoring)
-tests/test_*.py                    pytest: contract, loader, metric parity
-.github/workflows/ci.yml           ingest 6 hours → freshness → dbt build → pytest → docs
+assistant/catalog.py               governed question types: params, fixed SQL, answer templates
+assistant/router_rules.py          default router (no key)
+assistant/router_llm.py            optional Claude router (strict tools) + grounded rephrasing
+assistant/grounding.py             number-grounding check
+assistant/engine.py, server.py     ask(); CLI (python -m assistant) and web page
+tests/independent.py               plain-Python recomputation from the raw files
+tests/test_*.py                    pytest: contract, loader, metric parity, assistant grounding + guardrails
+.github/workflows/ci.yml           ingest 6 hours → freshness → dbt build → pytest → assistant smoke test → docs
 ```
 
-Stack: Python 3.13, dbt Core 1.12, dbt-duckdb 1.12, DuckDB 2.0, pytest.
+Stack: Python 3.13, dbt Core 1.12, dbt-duckdb 1.12, DuckDB 2.0, pytest; optional Anthropic Python SDK 2.24 (Claude Opus 5.5).
 Data © GitHub, via GH Archive.

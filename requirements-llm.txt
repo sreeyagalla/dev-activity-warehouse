@@ -1,0 +1,3 @@
+# Optional: only needed for the LLM router (python -m assistant --router llm).
+# The default rule-based router needs nothing beyond requirements.txt.
+anthropic==2.24.0

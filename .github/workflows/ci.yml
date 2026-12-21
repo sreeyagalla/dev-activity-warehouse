@@ -16,7 +16,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -r requirements.txt
+      # requirements-llm.txt installs the Anthropic SDK so the LLM-router test runs
+      # against a mock HTTP transport. No API key is set in CI; nothing is billed.
+      - run: pip install -r requirements.txt -r requirements-llm.txt
 
       # 6 real hours from GH Archive keeps CI quick; the full demo loads 168.
       - name: Load source data (contract-checked)
@@ -28,8 +30,13 @@ jobs:
       - name: dbt build (models, contracts, data tests, unit tests)
         run: dbt build
 
-      - name: Python tests (contract, loader, metric parity)
+      - name: Python tests (contract, loader, metric parity, assistant grounding + guardrails)
         run: pytest -v
+
+      - name: Assistant smoke test (rule-based router, no key)
+        run: |
+          python -m assistant "Can I trust this data?"
+          python -m assistant "Forecast active developers for next week"
 
       - name: Build docs and lineage
         run: dbt docs generate

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask the warehouse</title>
+<style>
+  :root { --ink:#1d2330; --muted:#5d6675; --line:#dfe3ea; --bg:#f7f8fa; --ok:#1f7a4d; --no:#9a5b00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  form { display:flex; gap:8px; }
+  input { flex:1; padding:12px 14px; font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  button { padding:12px 18px; font:inherit; border:0; border-radius:8px; background:var(--ink); color:#fff; cursor:pointer; }
+  .examples { margin: 12px 0 28px; display:flex; flex-wrap:wrap; gap:6px; }
+  .examples button { background:#fff; color:var(--ink); border:1px solid var(--line); padding:6px 10px; font-size:14px; }
+  #out { display:none; background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px; }
+  .badge { display:inline-block; font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; margin-bottom:10px; }
+  .answered { background:#e3f3ea; color:var(--ok); }
+  .refused { background:#fbefdc; color:var(--no); }
+  #text { font-size:18px; margin: 0 0 14px; }
+  .meta { color:var(--muted); font-size:14px; margin: 4px 0; }
+  ul { margin: 6px 0 0 18px; padding:0; color:var(--muted); font-size:14px; }
+  details { margin-top:12px; font-size:13px; }
+  pre { white-space:pre-wrap; background:var(--bg); padding:10px; border-radius:6px; overflow:auto; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ask the warehouse</h1>
+  <p class="sub">Answers come only from tested, governed metrics. If a question isn't covered, you get a refusal instead of a guess.</p>
+  <form id="f"><input id="q" autocomplete="off" placeholder="e.g. How many active developers were there on 2026-12-03?"><button>Ask</button></form>
+  <div class="examples" id="ex"></div>
+  <section id="out">
+    <span id="badge" class="badge"></span>
+    <p id="text"></p>
+    <p class="meta" id="meta"></p>
+    <p class="meta" id="definition"></p>
+    <ul id="caveats"></ul>
+    <details><summary>How this answer was produced (SQL and source models)</summary><pre id="sql"></pre></details>
+  </section>
+</main>
+<script>
+const examples = [
+  "How many active developers were there on 2026-12-03?",
+  "Why is the active developer count lower than ours on 2026-12-05?",
+  "What share of PR reviews came from AI agents?",
+  "How many PRs did bots open on Dec 4?",
+  "Can I trust this data?",
+  "What counts as an active developer?",
+  "Forecast active developers for next week",
+];
+const ex = document.getElementById("ex");
+for (const e of examples) {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = e;
+  b.onclick = () => { document.getElementById("q").value = e; run(e); }; ex.appendChild(b);
+}
+document.getElementById("f").onsubmit = (ev) => { ev.preventDefault(); run(document.getElementById("q").value); };
+async function run(q) {
+  if (!q.trim()) return;
+  const r = await fetch("/api/ask?q=" + encodeURIComponent(q));
+  const a = await r.json();
+  document.getElementById("out").style.display = "block";
+  const badge = document.getElementById("badge");
+  badge.className = "badge " + a.status;
+  badge.textContent = a.status === "answered" ? "Answered from governed metrics" : "Refused: " + a.refusal_code;
+  document.getElementById("text").textContent = a.text;
+  document.getElementById("meta").textContent = a.status === "answered"
+    ? "Metric: " + a.intent + " | sources: " + a.source_models.join(", ") + " | router: " + a.router
+    : "Router: " + a.router;
+  document.getElementById("definition").textContent = a.definition || "";
+  const ul = document.getElementById("caveats"); ul.replaceChildren();
+  for (const c of a.caveats || []) { const li = document.createElement("li"); li.textContent = c; ul.appendChild(li); }
+  document.getElementById("sql").textContent = (a.sql || []).join("\n\n") || "No query was run.";
+}
+</script>
+</body>
+</html>
